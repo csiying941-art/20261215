@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>3D 奇幻小鎮 - 電玩店冒險</title>
+  <style>
+    /* 版面基礎設定：滿版無捲軸，禁止手機預設雙擊縮放與滑動 */
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    body, html { width: 100%; height: 100%; overflow: hidden; background-color: #87ceeb; font-family: "Microsoft JhengHei", sans-serif; touch-action: none; }
+    #canvas-container { width: 100%; height: 100%; display: block; }
+
+    /* 畫面左上角操作提示與得分看板 */
+    #hud {
+      position: absolute; top: 15px; left: 15px;
+      background: rgba(15, 23, 42, 0.78); color: #fff;
+      padding: 12px 18px; border-radius: 12px; border: 2px solid #38bdf8;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.3); pointer-events: none;
+    }
+    #hud h1 { font-size: 18px; color: #38bdf8; margin-bottom: 4px; }
+    #hud p { font-size: 14px; color: #e2e8f0; }
+
+    /* 闖關完成與得分通知橫幅 */
+    #clear-banner {
+      display: none; position: absolute; top: 85px; left: 50%; transform: translateX(-50%);
+      background: linear-gradient(135deg, #f59e0b, #ea580c); color: #fff;
+      padding: 14px 28px; border-radius: 50px; font-size: 20px; font-weight: bold;
+      border: 3px solid #fef08a; box-shadow: 0 6px 20px rgba(0,0,0,0.4);
+      text-align: center; z-index: 20; animation: popIn 0.4s ease-out;
+    }
+    @keyframes popIn {
+      0% { transform: translate(-50%, -20px) scale(0.8); opacity: 0; }
+      100% { transform: translate(-50%, 0) scale(1); opacity: 1; }
+    }
+
+    /* 靠近電玩店門口的互動提示 */
+    #door-prompt {
+      display: none; position: absolute; bottom: 165px; left: 50%; transform: translateX(-50%);
+      background: rgba(16, 185, 129, 0.92); color: #fff;
+      padding: 10px 22px; border-radius: 30px; font-size: 16px; font-weight: bold;
+      border: 2px solid #a7f3d0; box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+      pointer-events: none; z-index: 15;
+    }
+
+    /* 手機版虛擬控制器（方向鍵與開門鈕） */
+    #mobile-controls {
+      position: absolute; bottom: 20px; left: 0; width: 100%;
+      padding: 0 24px; display: flex; justify-content: space-between; align-items: flex-end;
+      pointer-events: none; z-index: 30;
+    }
+    .dpad {
+      display: grid; grid-template-columns: repeat(3, 54px); grid-template-rows: repeat(3, 54px);
+      gap: 6px; pointer-events: auto;
+    }
+    .ctrl-btn {
+      background: rgba(255, 255, 255, 0.28); backdrop-filter: blur(4px);
+      border: 2px solid rgba(255, 255, 255, 0.65); border-radius: 14px;
+      color: #fff; font-size: 22px; font-weight: bold;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.25); active: scale(0.92);
+    }
+    .ctrl-btn:active, .ctrl-btn.pressed { background: rgba(56, 189, 248, 0.7); transform: scale(0.94); }
+    #btn-up { grid-column: 2; grid-row: 1; }
+    #btn-left { grid-column: 1; grid-row: 2; }
+    #btn-down { grid-column: 2; grid-row: 2; }
+    #btn-right { grid-column: 3; grid-row: 2; }
+
+    #btn-door {
+      pointer-events: auto; width: 88px; height: 88px; border-radius: 50%;
+      background: rgba(245, 158, 11, 0.85); border: 3px solid #fef08a;
+      color: #fff; font-size: 18px; font-weight: bold;
+      display: flex; align-items: center; justify-content: center; text-align: center;
+      box-shadow: 0 6px 16px rgba(0,0,0,0.35); margin-bottom: 16px;
+    }
+    #btn-door:active { transform: scale(0.92); background: #d97706; }
+
+    /* 店內遊戲過場轉場遮罩 */
+    #game-overlay {
+      display: none; position: fixed; inset: 0; background: #000; z-index: 100;
+    }
+    #game-iframe { width: 100%; height: 100%; border: none; }
+  </style>
+  <!-- 載入 Three.js CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <!-- 左上角資訊面板 -->
+  <div id="hud">
+    <h1>🕹️ 3D 像素小鎮街區</h1>
+    <p>電腦：WASD / 方向鍵移動，空白鍵或 E 開門</p>
+    <p id="score-display">目前狀態：尚未挑戰電玩店</p>
+  </div>
+
+  <!-- 闖關完成提示 -->
+  <div id="clear-banner"></div>
+
+  <!-- 門口互動提示 -->
+  <div id="door-prompt">🚪 靠近電玩店門口！按 [E / 空白鍵] 或點擊「開門」</div>
+
+  <!-- 手機觸控按鈕區 -->
+  <div id="mobile-controls">
+    <div class="dpad">
+      <button class="ctrl-btn" id="btn-up">▲</button>
+      <button class="ctrl-btn" id="btn-left">◀</button>
+      <button class="ctrl-btn" id="btn-down">▼</button>
+      <button class="ctrl-btn" id="btn-right">▶</button>
+    </div>
+    <button id="btn-door">開門<br>互動</button>
+  </div>
+
+  <!-- 嵌入 game 資料夾 p5.js 遊戲的容器 -->
+  <div id="game-overlay">
+    <iframe id="game-iframe" src=""></iframe>
+  </div>
+
+  <script>
+    // ==========================================
+    // 1. 場景、相機與渲染器初始化
+    // ==========================================
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87ceeb); // 天空藍背景
+    scene.fog = new THREE.Fog(0x87ceeb, 35, 95);   // 遠景霧氣增加空間感
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 200);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+    // 環境光與太陽光（產生立體陰影）
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
+    scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xfff5e4, 0.85);
+    dirLight.position.set(25, 45, 25);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.near = 1;
+    dirLight.shadow.camera.far = 120;
+    const d = 40;
+    dirLight.shadow.camera.left = -d;
+    dirLight.shadow.camera.right = d;
+    dirLight.shadow.camera.top = d;
+    dirLight.shadow.camera.bottom = -d;
+    scene.add(dirLight);
+
+    // ==========================================
+    // 2. 地面、道路與小鎮邊界圍欄
+    // ==========================================
+    const TOWN_LIMIT = 28; // 小鎮活動邊界半徑（防止走出小鎮）
+
+    // 草地地面
+    const groundGeo = new THREE.PlaneGeometry(70, 70);
+    const groundMat = new THREE.MeshLambertMaterial({ color: 0x56a34a });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    // 十字柏油道路
+    const roadMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
+    const roadH = new THREE.Mesh(new THREE.PlaneGeometry(64, 7), roadMat);
+    roadH.rotation.x = -Math.PI / 2;
+    roadH.position.y = 0.02;
+    roadH.receiveShadow = true;
+    scene.add(roadH);
+
+    const roadV = new THREE.Mesh(new THREE.PlaneGeometry(7, 64), roadMat);
+    roadV.rotation.x = -Math.PI / 2;
+    roadV.position.y = 0.02;
+    roadV.receiveShadow = true;
+    scene.add(roadV);
+
+    // 道路白色虛線標線
+    const lineMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    for (let i = -28; i <= 28; i += 4) {
+      if (Math.abs(i) < 4) continue;
+      const dashH = new THREE.Mesh(new THREE.PlaneGeometry(2, 0.25), lineMat);
+      dashH.rotation.x = -Math.PI / 2;
+      dashH.position.set(i, 0.03, 0);
+      scene.add(dashH);
+
+      const dashV = new THREE.Mesh(new THREE.PlaneGeometry(0.25, 2), lineMat);
+      dashV.rotation.x = -Math.PI / 2;
+      dashV.position.set(0, 0.03, i);
+      scene.add(dashV);
+    }
+
+    // 小鎮邊界白柵欄（視覺提示不可越界）
+    const fenceMat = new THREE.MeshLambertMaterial({ color: 0xf1f5f9 });
+    for (let p = -TOWN_LIMIT; p <= TOWN_LIMIT; p += 2) {
+      const positions = [
+        [p, 0.6, -TOWN_LIMIT], [p, 0.6, TOWN_LIMIT],
+        [-TOWN_LIMIT, 0.6, p], [TOWN_LIMIT, 0.6, p]
+      ];
+      positions.forEach(pos => {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.2, 0.3), fenceMat);
+        post.position.set(...pos);
+        post.castShadow = true;
+        scene.add(post);
+      });
+    }
+
+    // ==========================================
+    // 3. 碰撞箱陣列與建築物（含電玩店與會轉開的門）
+    // ==========================================
+    const colliders = []; // 儲存所有建築物與樹幹的碰撞範圍 { minX, maxX, minZ, maxZ }
+
+    // 輔助函式：建立一般民宅
+    function createHouse(x, z, w, h, d, wallColor, roofColor) {
+      const group = new THREE.Group();
+      group.position.set(x, 0, z);
+
+      // 屋身
+      const wall = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshLambertMaterial({ color: wallColor })
+      );
+      wall.position.y = h / 2;
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      group.add(wall);
+
+      // 屋頂（四角錐）
+      const roof = new THREE.Mesh(
+        new THREE.ConeGeometry(Math.max(w, d) * 0.78, h * 0.55, 4),
+        new THREE.MeshLambertMaterial({ color: roofColor })
+      );
+      roof.position.y = h + h * 0.25;
+      roof.rotation.y = Math.PI / 4;
+      roof.castShadow = true;
+      group.add(roof);
+
+      // 裝飾窗戶
+      const winMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+      const win1 = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 0.1), winMat);
+      win1.position.set(-w * 0.25, h * 0.55, d / 2 + 0.05);
+      group.add(win1);
+
+      const win2 = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 0.1), winMat);
+      win2.position.set(w * 0.25, h * 0.55, d / 2 + 0.05);
+      group.add(win2);
+
+      scene.add(group);
+      // 加入碰撞箱（外擴 0.6 避免角色貼太近穿模）
+      colliders.push({
+        minX: x - w / 2 - 0.6,
+        maxX: x + w / 2 + 0.6,
+        minZ: z - d / 2 - 0.6,
+        maxZ: z + d / 2 + 0.6
+      });
+    }
+
+    // 建立 3 棟一般小鎮房子
+    createHouse(-13, -13, 7, 5, 6, 0xfde68a, 0xdc2626); // 左上黃牆紅頂屋
+    createHouse(-14, 13, 8, 5.5, 6, 0xbfdbfe, 0x1d4ed8); // 左下藍牆深藍頂屋
+    createHouse(14, 13, 7, 5, 7, 0xfbcfe8, 0xbe185d);  // 右下粉牆紫紅頂屋
+
+    // ------------------------------------------
+    // 建立第 4 棟重點建築：「電玩店 ARCADE」
+    // ------------------------------------------
+    const arcadePos = { x: 13, z: -13, w: 9, h: 6.5, d: 7 };
+    const arcadeGroup = new THREE.Group();
+    arcadeGroup.position.set(arcadePos.x, 0, arcadePos.z);
+
+    // 電玩店深紫色科技感主體
+    const arcadeBody = new THREE.Mesh(
+      new THREE.BoxGeometry(arcadePos.w, arcadePos.h, arcadePos.d),
+      new THREE.MeshLambertMaterial({ color: 0x312e81 })
+    );
+    arcadeBody.position.y = arcadePos.h / 2;
+    arcadeBody.castShadow = true;
+    arcadeBody.receiveShadow = true;
+    arcadeGroup.add(arcadeBody);
+
+    // 霓虹屋頂裝飾邊框
+    const neonTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(arcadePos.w + 0.4, 0.4, arcadePos.d + 0.4),
+      new THREE.MeshBasicMaterial({ color: 0x06b6d4 })
+    );
+    neonTrim.position.y = arcadePos.h;
+    arcadeGroup.add(neonTrim);
+
+    // 動態繪製「電玩店 ARCADE + 搖桿圖示」高解析看板貼圖
+    function createArcadeSignTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 192;
+      const ctx = canvas.getContext('2d');
+
+      // 招牌底色與霓虹邊框
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, 512, 192);
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 12;
+      ctx.strokeRect(8, 8, 496, 176);
+
+      // 繪製復古遊戲搖桿圖案
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(42, 110, 70, 36); // 底座
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(72, 65, 10, 45);  // 搖桿軸
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(77, 58, 18, 0, Math.PI * 2); // 紅色球頭
+      ctx.fill();
+
+      // 招牌文字
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 54px "Microsoft JhengHei", sans-serif';
+      ctx.fillText('電玩店', 140, 88);
+
+      ctx.fillStyle = '#22d3ee';
+      ctx.font = 'bold 38px monospace';
+      ctx.fillText('ARCADE GAME', 140, 145);
+
+      return new THREE.CanvasTexture(canvas);
+    }
+
+    const signMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(6.2, 2.3, 0.35),
+      new THREE.MeshBasicMaterial({ map: createArcadeSignTexture() })
+    );
+    signMesh.position.set(0, arcadePos.h + 1.2, arcadePos.d / 2 + 0.1);
+    arcadeGroup.add(signMesh);
+
+    // 店內黑色門框背景（開門後看得到深邃入口）
+    const doorFrame = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.2, 3.2),
+      new THREE.MeshBasicMaterial({ color: 0x090d16 })
+    );
+    doorFrame.position.set(0, 1.6, arcadePos.d / 2 + 0.02);
+    arcadeGroup.add(doorFrame);
+
+    // 【會真正轉開的門】使用 Pivot 軸心點設在門的左側邊緣
+    const doorPivot = new THREE.Group();
+    doorPivot.position.set(-1.1, 0, arcadePos.d / 2 + 0.05); // 門軸在左側
+
+    const doorMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 3.2, 0.18),
+      new THREE.MeshLambertMaterial({ color: 0xf59e0b })
+    );
+    doorMesh.position.set(1.1, 1.6, 0); // 讓門板向右延伸，繞左側軸心旋轉
+    doorMesh.castShadow = true;
+
+    // 金色門把
+    const knob = new THREE.Mesh(
+      new THREE.SphereGeometry(0.14, 12, 12),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a })
+    );
+    knob.position.set(1.9, 1.5, 0.14);
+    doorMesh.add(knob);
+
+    doorPivot.add(doorMesh);
+    arcadeGroup.add(doorPivot);
+    scene.add(arcadeGroup);
+
+    // 電玩店門口世界座標（供距離判斷與進出定位）
+    const ARCADE_DOOR_WORLD = new THREE.Vector3(arcadePos.x, 0, arcadePos.z + arcadePos.d / 2);
+
+    // 電玩店碰撞箱（當門打開並進入店內模式時，允許主角走進門口）
+    const arcadeCollider = {
+      minX: arcadePos.x - arcadePos.w / 2 - 0.6,
+      maxX: arcadePos.x + arcadePos.w / 2 + 0.6,
+      minZ: arcadePos.z - arcadePos.d / 2 - 0.6,
+      maxZ: arcadePos.z + arcadePos.d / 2 + 0.6,
+      isArcade: true
+    };
+    colliders.push(arcadeCollider);
+
+    // ==========================================
+    // 4. 在小鎮周圍種植一些樹木（含樹幹碰撞）
+    // ==========================================
+    function createTree(x, z) {
+      const tree = new THREE.Group();
+      tree.position.set(x, 0, z);
+
+      // 樹幹
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.35, 0.5, 2.2, 8),
+        new THREE.MeshLambertMaterial({ color: 0x78350f })
+      );
+      trunk.position.y = 1.1;
+      trunk.castShadow = true;
+      tree.add(trunk);
+
+      // 兩層圓錐樹冠
+      const leavesMat = new THREE.MeshLambertMaterial({ color: 0x15803d });
+      const crown1 = new THREE.Mesh(new THREE.ConeGeometry(1.8, 2.8, 8), leavesMat);
+      crown1.position.y = 3.0;
+      crown1.castShadow = true;
+      tree.add(crown1);
+
+      const crown2 = new THREE.Mesh(new THREE.ConeGeometry(1.3, 2.2, 8), leavesMat);
+      crown2.position.y = 4.4;
+      crown2.castShadow = true;
+      tree.add(crown2);
+
+      scene.add(tree);
+      colliders.push({ minX: x - 0.7, maxX: x + 0.7, minZ: z - 0.7, maxZ: z + 0.7 });
+    }
+
+    const treeSpots = [
+      [-6, -6], [-21, -7], [-20, -20], [-7, -21],
+      [6, -21], [21, -20], [21, -6],
+      [-6, 6], [-21, 7], [-20, 21],
+      [6, 7], [21, 7], [20, 21]
+    ];
+    treeSpots.forEach(([tx, tz]) => createTree(tx, tz));
+
+    // ==========================================
+    // 5. 建立 3D 主角（含可擺動的手臂與雙腿）
+    // ==========================================
+    const player = new THREE.Group();
+    player.position.set(0, 0, 6); // 初始位置在十字路口南側
+
+    // 身體
+    const bodyMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.9, 1.1, 0.55),
+      new THREE.MeshLambertMaterial({ color: 0x2563eb })
+    );
+    bodyMesh.position.y = 1.35;
+    bodyMesh.castShadow = true;
+    player.add(bodyMesh);
+
+    // 頭部與帽子
+    const headMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.75, 0.75, 0.75),
+      new THREE.MeshLambertMaterial({ color: 0xfde047 })
+    );
+    headMesh.position.y = 2.35;
+    headMesh.castShadow = true;
+    player.add(headMesh);
+
+    const capMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.82, 0.25, 0.9),
+      new THREE.MeshLambertMaterial({ color: 0xef4444 })
+    );
+    capMesh.position.set(0, 2.75, 0.05);
+    player.add(capMesh);
+
+    // 眼睛（辨識正面朝向）
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.08), eyeMat);
+    eyeL.position.set(-0.18, 2.4, 0.38);
+    const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.08), eyeMat);
+    eyeR.position.set(0.18, 2.4, 0.38);
+    player.add(eyeL, eyeR);
+
+    // 建立可繞肩膀/髖部擺動的四肢輔助函式
+    function createLimb(w, h, d, color, pivotX, pivotY, offsetY) {
+      const pivot = new THREE.Group();
+      pivot.position.set(pivotX, pivotY, 0);
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshLambertMaterial({ color })
+      );
+      mesh.position.y = offsetY;
+      mesh.castShadow = true;
+      pivot.add(mesh);
+      player.add(pivot);
+      return pivot;
+    }
+
+    const leftArm  = createLimb(0.28, 0.9, 0.28, 0xfde047, -0.62, 1.85, -0.4);
+    const rightArm = createLimb(0.28, 0.9, 0.28, 0xfde047,  0.62, 1.85, -0.4);
+    const leftLeg  = createLimb(0.32, 0.85, 0.32, 0x1e293b, -0.24, 0.85, -0.42);
+    const rightLeg = createLimb(0.32, 0.85, 0.32, 0x1e293b,  0.24, 0.85, -0.42);
+
+    scene.add(player);
+
+    // ==========================================
+    // 6. 控制狀態與事件監聽（鍵盤 + 手機觸控）
+    // ==========================================
+    const keys = { up: false, down: false, left: false, right: false };
+    let doorState = 'closed'; // 'closed' | 'opening' | 'entering' | 'exiting'
+    let doorAngle = 0;        // 門旋轉角度（弧度）
+    let walkTime = 0;         // 走路手腳擺動計時器
+    let isInsideGame = false; // 是否正在玩 p5.js 遊戲
+
+    // 觸發開門動作
+    function triggerOpenDoor() {
+      if (isInsideGame || doorState !== 'closed') return;
+      const dist = player.position.distanceTo(ARCADE_DOOR_WORLD);
+      if (dist < 4.2) {
+        doorState = 'opening'; // 開始轉開門
+      }
+    }
+
+    // 鍵盤按下與放開
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyW' || e.code === 'ArrowUp') keys.up = true;
+      if (e.code === 'KeyS' || e.code === 'ArrowDown') keys.down = true;
+      if (e.code === 'KeyA' || e.code === 'ArrowLeft') keys.left = true;
+      if (e.code === 'KeyD' || e.code === 'ArrowRight') keys.right = true;
+      if (e.code === 'Space' || e.code === 'KeyE') triggerOpenDoor();
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'KeyW' || e.code === 'ArrowUp') keys.up = false;
+      if (e.code === 'KeyS' || e.code === 'ArrowDown') keys.down = false;
+      if (e.code === 'KeyA' || e.code === 'ArrowLeft') keys.left = false;
+      if (e.code === 'KeyD' || e.code === 'ArrowRight') keys.right = false;
+    });
+
+    // 綁定手機觸控方向按鈕
+    function bindTouchBtn(id, keyName) {
+      const btn = document.getElementById(id);
+      const press = (e) => { e.preventDefault(); keys[keyName] = true; btn.classList.add('pressed'); };
+      const release = (e) => { e.preventDefault(); keys[keyName] = false; btn.classList.remove('pressed'); };
+      btn.addEventListener('touchstart', press, { passive: false });
+      btn.addEventListener('touchend', release, { passive: false });
+      btn.addEventListener('mousedown', press);
+      btn.addEventListener('mouseup', release);
+      btn.addEventListener('mouseleave', release);
+    }
+    bindTouchBtn('btn-up', 'up');
+    bindTouchBtn('btn-down', 'down');
+    bindTouchBtn('btn-left', 'left');
+    bindTouchBtn('btn-right', 'right');
+
+    // 手機開門按鈕
+    const btnDoor = document.getElementById('btn-door');
+    btnDoor.addEventListener('touchstart', (e) => { e.preventDefault(); triggerOpenDoor(); }, { passive: false });
+    btnDoor.addEventListener('click', triggerOpenDoor);
+
+    // ==========================================
+    // 7. 進出電玩店與 p5.js 遊戲切換邏輯
+    // ==========================================
+    const gameOverlay = document.getElementById('game-overlay');
+    const gameIframe = document.getElementById('game-iframe');
+
+    // 進入店內：載入 game/index.html
+    function enterArcadeGame() {
+      isInsideGame = true;
+      keys.up = keys.down = keys.left = keys.right = false;
+      gameIframe.src = './game/index.html';
+      gameOverlay.style.display = 'block';
+    }
+
+    // 監聽來自 game/index.html 的過關破關訊息
+    window.addEventListener('message', (event) => {
+      if (event.data && event.data.type === 'ARCADE_CLEAR') {
+        const finalScore = event.data.score || 0;
+
+        // 關閉遊戲畫面，回到 3D 小鎮
+        gameOverlay.style.display = 'none';
+        gameIframe.src = '';
+        isInsideGame = false;
+
+        // 設定主角從電玩店門口跑出來
+        player.position.set(ARCADE_DOOR_WORLD.x, 0, ARCADE_DOOR_WORLD.z - 0.5);
+        player.rotation.y = 0; // 朝向南方（門外）
+        doorAngle = -Math.PI * 0.6; // 門保持敞開讓主角跑出來
+        doorPivot.rotation.y = doorAngle;
+        doorState = 'exiting'; // 啟動跑出門動畫
+
+        // 畫面上顯示闖關完成與得分
+        document.getElementById('score-display').textContent = `🏆 電玩店已破關！最終得分：${finalScore} 分`;
+        const banner = document.getElementById('clear-banner');
+        banner.textContent = `🎉 恭喜闖關完成！獲得總分：${finalScore} 分！`;
+        banner.style.display = 'block';
+        setTimeout(() => { banner.style.display = 'none'; }, 7000);
+      }
+    });
+
+    // ==========================================
+    // 8. 碰撞檢測函式（防止穿屋與走出小鎮）
+    // ==========================================
+    function canMoveTo(nx, nz) {
+      // 檢查小鎮外圍邊界
+      if (nx < -TOWN_LIMIT + 1 || nx > TOWN_LIMIT - 1 || nz < -TOWN_LIMIT + 1 || nz > TOWN_LIMIT - 1) {
+        return false;
+      }
+      // 檢查所有房子與樹木碰撞箱
+      for (const box of colliders) {
+        if (nx > box.minX && nx < box.maxX && nz > box.minZ && nz < box.maxZ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    // ==========================================
+    // 9. 主遊戲迴圈（動畫、物理與相機跟隨）
+    // ==========================================
+    const clock = new THREE.Clock();
+    const doorPrompt = document.getElementById('door-prompt');
+
+    function animate() {
+      requestAnimationFrame(animate);
+      if (isInsideGame) return; // 在店內玩遊戲時暫停小鎮運算
+
+      const dt = Math.min(clock.getDelta(), 0.05);
+      let isMoving = false;
+
+      // 狀態 A：門正在轉開
+      if (doorState === 'opening') {
+        doorAngle -= dt * 3.2; // 門向外旋轉打開
+        if (doorAngle <= -Math.PI * 0.6) {
+          doorAngle = -Math.PI * 0.6;
+          doorState = 'entering'; // 門全開後，讓主角自動走進店裡
+        }
+        doorPivot.rotation.y = doorAngle;
+      }
+      // 狀態 B：門開好了，主角自動走進電玩店
+      else if (doorState === 'entering') {
+        isMoving = true;
+        const target = new THREE.Vector3(ARCADE_DOOR_WORLD.x, 0, ARCADE_DOOR_WORLD.z - 1.2);
+        const dir = new THREE.Vector3().subVectors(target, player.position);
+        if (dir.length() > 0.25) {
+          dir.normalize();
+          player.position.addScaledVector(dir, 5.5 * dt);
+          player.rotation.y = Math.atan2(dir.x, dir.z);
+        } else {
+          doorState = 'closed';
+          doorAngle = 0;
+          doorPivot.rotation.y = 0;
+          enterArcadeGame(); // 切換到 p5.js 遊戲
+        }
+      }
+      // 狀態 C：破關後主角從電玩店門跑出來
+      else if (doorState === 'exiting') {
+        isMoving = true;
+        const exitTargetZ = ARCADE_DOOR_WORLD.z + 3.2;
+        if (player.position.z < exitTargetZ) {
+          player.position.z += 7.5 * dt; // 快速跑出來
+          player.rotation.y = 0;
+        } else {
+          // 跑出來後自動把門關上
+          doorAngle += dt * 3.0;
+          if (doorAngle >= 0) {
+            doorAngle = 0;
+            doorState = 'closed';
+          }
+          doorPivot.rotation.y = doorAngle;
+        }
+      }
+      // 狀態 D：玩家自由控制主角在小鎮走動
+      else {
+        let moveX = 0;
+        let moveZ = 0;
+        if (keys.up) moveZ -= 1;
+        if (keys.down) moveZ += 1;
+        if (keys.left) moveX -= 1;
+        if (keys.right) moveX += 1;
+
+        if (moveX !== 0 || moveZ !== 0) {
+          isMoving = true;
+          const len = Math.hypot(moveX, moveZ);
+          moveX /= len;
+          moveZ /= len;
+
+          const speed = 8.0 * dt;
+          const nextX = player.position.x + moveX * speed;
+          const nextZ = player.position.z + moveZ * speed;
+
+          // 分軸檢查碰撞，讓角色貼牆時能滑動而不卡死
+          if (canMoveTo(nextX, player.position.z)) player.position.x = nextX;
+          if (canMoveTo(player.position.x, nextZ)) player.position.z = nextZ;
+
+          // 角色平滑轉向移動方向
+          const targetRot = Math.atan2(moveX, moveZ);
+          player.rotation.y = targetRot;
+        }
+
+        // 檢查是否靠近電玩店門口，顯示開門提示
+        const distToDoor = player.position.distanceTo(ARCADE_DOOR_WORLD);
+        doorPrompt.style.display = distToDoor < 4.2 ? 'block' : 'none';
+      }
+
+      // 主角走路時手腳擺動動畫
+      if (isMoving) {
+        walkTime += dt * 12;
+        const swing = Math.sin(walkTime) * 0.65;
+        leftLeg.rotation.x = swing;
+        rightLeg.rotation.x = -swing;
+        leftArm.rotation.x = -swing * 0.85;
+        rightArm.rotation.x = swing * 0.85;
+      } else {
+        // 站立時手腳恢復自然垂放
+        leftLeg.rotation.x *= 0.8;
+        rightLeg.rotation.x *= 0.8;
+        leftArm.rotation.x *= 0.8;
+        rightArm.rotation.x *= 0.8;
+      }
+
+      // 第三人稱相機平滑跟隨在主角後方
+      const idealCamPos = new THREE.Vector3(
+        player.position.x,
+        player.position.y + 7.5,
+        player.position.z + 11.5
+      );
+      camera.position.lerp(idealCamPos, 0.1);
+      camera.lookAt(player.position.x, player.position.y + 1.5, player.position.z);
+
+      renderer.render(scene, camera);
+    }
+
+    // 視窗縮放自適應
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    animate();
+  </script>
+</body>
+</html>

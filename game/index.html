@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>電玩店挑戰 - 勇者闖關測驗</title>
+  <style>
+    /* 滿版遊戲畫面設定，禁止手機觸控捲動 */
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    body, html {
+      width: 100%; height: 100%; overflow: hidden;
+      background-color: #0f172a; font-family: "Microsoft JhengHei", sans-serif;
+      touch-action: none;
+    }
+
+    /* 測驗題目互動視窗（遇到關主時彈出） */
+    #quiz-modal {
+      display: none; position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 90%; max-width: 460px; background: #1e293b; color: #f8fafc;
+      border: 3px solid #38bdf8; border-radius: 16px; padding: 22px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.7); z-index: 50;
+    }
+    #quiz-keeper { font-size: 15px; color: #facc15; font-weight: bold; margin-bottom: 6px; }
+    #quiz-question { font-size: 19px; font-weight: bold; margin-bottom: 16px; line-height: 1.4; }
+    .quiz-opt {
+      display: block; width: 100%; text-align: left; padding: 12px 16px; margin-bottom: 10px;
+      background: #334155; color: #fff; border: 2px solid #475569; border-radius: 10px;
+      font-size: 16px; cursor: pointer; transition: 0.15s;
+    }
+    .quiz-opt:hover, .quiz-opt:active { background: #0284c7; border-color: #38bdf8; }
+    #quiz-feedback { font-size: 15px; font-weight: bold; margin-top: 8px; min-height: 22px; }
+
+    /* 手機觸控按鈕（左右移動與跳躍/互動） */
+    #touch-bar {
+      position: fixed; bottom: 18px; left: 0; width: 100%;
+      padding: 0 24px; display: flex; justify-content: space-between;
+      pointer-events: none; z-index: 30;
+    }
+    .touch-group { display: flex; gap: 14px; pointer-events: auto; }
+    .g-btn {
+      width: 68px; height: 68px; border-radius: 16px;
+      background: rgba(255, 255, 255, 0.22); border: 2px solid rgba(255, 255, 255, 0.65);
+      color: #fff; font-size: 24px; font-weight: bold;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .g-btn:active { background: rgba(56, 189, 248, 0.7); transform: scale(0.93); }
+  </style>
+  <!-- 載入 p5.js CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+</head>
+<body>
+
+  <!-- 關主問答彈窗 -->
+  <div id="quiz-modal">
+    <div id="quiz-keeper">第一關關主</div>
+    <div id="quiz-question">題目載入中...</div>
+    <div id="quiz-options"></div>
+    <div id="quiz-feedback"></div>
+  </div>
+
+  <!-- 手機虛擬按鈕 -->
+  <div id="touch-bar">
+    <div class="touch-group">
+      <button class="g-btn" id="m-left">◀</button>
+      <button class="g-btn" id="m-right">▶</button>
+    </div>
+    <div class="touch-group">
+      <button class="g-btn" id="m-jump" style="width: 84px; font-size: 18px;">跳躍</button>
+    </div>
+  </div>
+
+  <script>
+    // ==========================================
+    // 1. 遊戲資料與關主題庫設定
+    // ==========================================
+    let player;
+    let cameraX = 0;
+    const WORLD_WIDTH = 2200; // 橫向卷軸關卡總長度
+    const EXIT_X = 2020;      // 最右邊出口位置
+    let groundY;
+    let score = 0;
+    let activeKeeper = null;  // 目前正在對話的關主
+    let noticeMsg = "向右前進！回答三位關主的問題並抵達最右邊「出口」";
+
+    // 觸控按鍵狀態
+    const touchState = { left: false, right: false };
+
+    // 三位關主資料與測驗題目
+    const keepers = [
+      {
+        id: 1, name: "👾 關主一：像素史萊姆", x: 520, color: "#22c55e", cleared: false,
+        q: "在網頁 3D 繪圖中，本專案小鎮使用的是哪一個函式庫？",
+        options: ["Three.js", "jQuery", "Bootstrap"],
+        ans: 0
+      },
+      {
+        id: 2, name: "🤖 關主二：街機機器人", x: 1050, color: "#3b82f6", cleared: false,
+        q: "p5.js 中，哪一個函式會每秒重複執行約 60 次來更新遊戲畫面？",
+        options: ["setup()", "draw()", "preload()"],
+        ans: 1
+      },
+      {
+        id: 3, name: "🧙‍♂️ 關主三：電玩大魔王", x: 1580, color: "#a855f7", cleared: false,
+        q: "要將靜態網頁專案免費部署並分享網址，可使用 GitHub 的哪項功能？",
+        options: ["GitHub Actions", "GitHub Pages", "GitHub Gist"],
+        ans: 1
+      }
+    ];
+
+    // ==========================================
+    // 2. p5.js 初始化 setup()
+    // ==========================================
+    function setup() {
+      createCanvas(windowWidth, windowHeight);
+      groundY = height * 0.74;
+
+      // 初始化主角狀態
+      player = {
+        x: 100,
+        y: groundY,
+        vy: 0,
+        w: 44,
+        h: 58,
+        speed: 6,
+        onGround: true,
+        facing: 1
+      };
+
+      bindMobileControls();
+    }
+
+    // 視窗縮放自適應
+    function windowResized() {
+      resizeCanvas(windowWidth, windowHeight);
+      groundY = height * 0.74;
+      if (player.onGround) player.y = groundY;
+    }
+
+    // 綁定手機觸控按鈕事件
+    function bindMobileControls() {
+      const bindHold = (id, key) => {
+        const el = document.getElementById(id);
+        el.addEventListener('touchstart', (e) => { e.preventDefault(); touchState[key] = true; }, { passive: false });
+        el.addEventListener('touchend', (e) => { e.preventDefault(); touchState[key] = false; }, { passive: false });
+        el.addEventListener('mousedown', () => touchState[key] = true);
+        el.addEventListener('mouseup', () => touchState[key] = false);
+      };
+      bindHold('m-left', 'left');
+      bindHold('m-right', 'right');
+
+      const jumpBtn = document.getElementById('m-jump');
+      const doJump = (e) => {
+        if (e) e.preventDefault();
+        if (!activeKeeper && player.onGround) {
+          player.vy = -14;
+          player.onGround = false;
+        }
+      };
+      jumpBtn.addEventListener('touchstart', doJump, { passive: false });
+      jumpBtn.addEventListener('click', doJump);
+    }
+
+    // ==========================================
+    // 3. p5.js 主繪圖與遊戲邏輯迴圈 draw()
+    // ==========================================
+    function draw() {
+      background(15, 23, 42);
+
+      // 繪製復古電玩背景網格與霓虹裝飾
+      drawArcadeBackground();
+
+      // 更新相機跟隨主角（限制在關卡範圍內）
+      let targetCamX = player.x - width * 0.35;
+      cameraX = constrain(targetCamX, 0, max(0, WORLD_WIDTH - width));
+
+      push();
+      translate(-cameraX, 0);
+
+      // 繪製地面
+      fill(30, 41, 59);
+      stroke(56, 189, 248);
+      strokeWeight(3);
+      rect(0, groundY, WORLD_WIDTH, height - groundY);
+
+      // 繪製最右邊的「出口 EXIT」傳送門
+      drawExitGate();
+
+      // 繪製三位關主並檢查是否觸發問答
+      for (let k of keepers) {
+        drawKeeper(k);
+        if (!k.cleared && !activeKeeper && abs(player.x - k.x) < 55) {
+          openQuiz(k);
+        }
+      }
+
+      // 若目前沒有開啟問答視窗，則允許移動主角
+      if (!activeKeeper) {
+        updatePlayer();
+      }
+
+      // 繪製玩家角色
+      drawPlayer();
+      pop();
+
+      // 繪製頂部狀態與得分 HUD
+      drawTopHUD();
+
+      // 檢查是否抵達最右邊「出口」
+      checkExitReached();
+    }
+
+    // ==========================================
+    // 4. 角色物理移動與碰撞限制
+    // ==========================================
+    function updatePlayer() {
+      let moving = false;
+      if (keyIsDown(LEFT_ARROW) || keyIsDown(65) || touchState.left) {
+        player.x -= player.speed;
+        player.facing = -1;
+        moving = true;
+      }
+      if (keyIsDown(RIGHT_ARROW) || keyIsDown(68) || touchState.right) {
+        player.x += player.speed;
+        player.facing = 1;
+        moving = true;
+      }
+
+      // 跳躍按鍵（W / 上鍵 / 空白鍵）
+      if ((keyIsDown(UP_ARROW) || keyIsDown(87) || keyIsDown(32)) && player.onGround) {
+        player.vy = -14;
+        player.onGround = false;
+      }
+
+      // 重力與落地判定
+      player.y += player.vy;
+      if (player.y < groundY) {
+        player.vy += 0.75; // 重力加速度
+        player.onGround = false;
+      } else {
+        player.y = groundY;
+        player.vy = 0;
+        player.onGround = true;
+      }
+
+      // 防止走過尚未答題的關主（必須答完題才能繼續向右）
+      for (let k of keepers) {
+        if (!k.cleared && player.x > k.x - 45) {
+          player.x = k.x - 45;
+        }
+      }
+
+      // 限制在關卡左右邊界內
+      player.x = constrain(player.x, 40, WORLD_WIDTH - 60);
+    }
+
+    // ==========================================
+    // 5. 關主測驗問答系統
+    // ==========================================
+    function openQuiz(keeper) {
+      activeKeeper = keeper;
+      touchState.left = touchState.right = false;
+
+      const modal = document.getElementById('quiz-modal');
+      document.getElementById('quiz-keeper').textContent = keeper.name;
+      document.getElementById('quiz-question').textContent = keeper.q;
+      document.getElementById('quiz-feedback').textContent = "";
+
+      const optBox = document.getElementById('quiz-options');
+      optBox.innerHTML = "";
+
+      keeper.options.forEach((text, idx) => {
+        const btn = document.createElement('button');
+        btn.className = 'quiz-opt';
+        btn.textContent = `${idx + 1}. ${text}`;
+        btn.onclick = () => handleAnswer(idx);
+        optBox.appendChild(btn);
+      });
+
+      modal.style.display = 'block';
+    }
+
+    function handleAnswer(selectedIndex) {
+      if (!activeKeeper) return;
+      const feedback = document.getElementById('quiz-feedback');
+
+      if (selectedIndex === activeKeeper.ans) {
+        // 答對加分並放行
+        score += 100;
+        activeKeeper.cleared = true;
+        feedback.style.color = "#4ade80";
+        feedback.textContent = "✅ 答對了！獲得 100 分，繼續前進吧！";
+
+        const clearedCount = keepers.filter(k => k.cleared).length;
+        noticeMsg = clearedCount === 3
+          ? "🎉 三位關主全數通過！快走到最右邊「出口」回到小鎮！"
+          : `已通過 ${clearedCount} / 3 位關主，繼續向右前進！`;
+
+        setTimeout(() => {
+          document.getElementById('quiz-modal').style.display = 'none';
+          activeKeeper = null;
+        }, 700);
+      } else {
+        // 答錯扣分並提示重選
+        score = max(0, score - 20);
+        feedback.style.color = "#f87171";
+        feedback.textContent = "❌ 答錯囉（-20分），請再想一想！";
+      }
+    }
+
+    // ==========================================
+    // 6. 檢查是否抵達最右邊「出口」並返回 3D 小鎮
+    // ==========================================
+    let hasExited = false;
+    function checkExitReached() {
+      if (hasExited) return;
+      const allCleared = keepers.every(k => k.cleared);
+
+      if (abs(player.x - EXIT_X) < 55) {
+        if (allCleared) {
+          hasExited = true;
+          // 通知外層 index.html 已經闖關完成並傳送分數
+          window.parent.postMessage({ type: 'ARCADE_CLEAR', score: score }, '*');
+        } else {
+          noticeMsg = "⚠️ 必須先答完三位關主的題目才能離開出口！";
+        }
+      }
+    }
+
+    // ==========================================
+    // 7. 畫面繪製細節函式（背景、主角、關主、出口、HUD）
+    // ==========================================
+    function drawArcadeBackground() {
+      stroke(30, 41, 59);
+      strokeWeight(1);
+      for (let x = 0; x < width; x += 50) line(x, 0, x, height);
+      for (let y = 0; y < height; y += 50) line(0, y, width, y);
+    }
+
+    function drawPlayer() {
+      push();
+      translate(player.x, player.y);
+      noStroke();
+      // 身體
+      fill(37, 99, 235);
+      rect(-16, -42, 32, 28, 6);
+      // 頭部
+      fill(253, 224, 71);
+      rect(-14, -64, 28, 22, 6);
+      // 紅帽子
+      fill(239, 68, 68);
+      rect(-16, -70, 32, 8, 4);
+      // 眼睛
+      fill(15, 23, 42);
+      rect(player.facing > 0 ? 4 : -10, -56, 6, 6);
+      // 雙腳
+      fill(30, 41, 59);
+      rect(-12, -14, 10, 14);
+      rect(2, -14, 10, 14);
+      pop();
+    }
+
+    function drawKeeper(k) {
+      push();
+      translate(k.x, groundY);
+      noStroke();
+      fill(k.color);
+      rect(-24, -68, 48, 68, 12);
+
+      // 關主眼睛
+      fill(255);
+      ellipse(-9, -46, 12, 12);
+      ellipse(9, -46, 12, 12);
+      fill(0);
+      ellipse(-9, -46, 5, 5);
+      ellipse(9, -46, 5, 5);
+
+      // 頭頂狀態標籤
+      fill(255);
+      textAlign(CENTER);
+      textSize(14);
+      text(k.cleared ? "✅ 已通過" : `❓ 關主 ${k.id}`, 0, -82);
+      pop();
+    }
+
+    function drawExitGate() {
+      const allCleared = keepers.every(k => k.cleared);
+      push();
+      translate(EXIT_X, groundY);
+      // 出口門框
+      stroke(allCleared ? "#4ade80" : "#94a3b8");
+      strokeWeight(4);
+      fill(allCleared ? "rgba(74, 222, 128, 0.25)" : "rgba(148, 163, 184, 0.15)");
+      rect(-36, -110, 72, 110, 10);
+
+      noStroke();
+      fill(allCleared ? "#4ade80" : "#cbd5e1");
+      textAlign(CENTER);
+      textSize(18);
+      textStyle(BOLD);
+      text("🚪 出口", 0, -125);
+      textSize(13);
+      text(allCleared ? "走進返回小鎮" : "需先答完3題", 0, -55);
+      pop();
+    }
+
+    function drawTopHUD() {
+      fill(15, 23, 42, 210);
+      noStroke();
+      rect(14, 14, width - 28, 66, 12);
+
+      fill(56, 189, 248);
+      textAlign(LEFT, TOP);
+      textSize(17);
+      textStyle(BOLD);
+      const clearedCount = keepers.filter(k => k.cleared).length;
+      text(`🕹️ 電玩店闖關測驗 ｜ 得分：${score} 分 ｜ 進度：${clearedCount} / 3 關`, 28, 24);
+
+      fill(226, 232, 240);
+      textSize(14);
+      textStyle(NORMAL);
+      text(noticeMsg, 28, 50);
+    }
+  </script>
+</body>
+</html>
